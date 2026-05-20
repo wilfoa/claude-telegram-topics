@@ -190,7 +190,7 @@ const connectedShims = new Set<ShimSocket>()
 // Idle shutdown
 // ---------------------------------------------------------------------------
 
-const IDLE_TIMEOUT_MS = 60_000
+const IDLE_TIMEOUT_MS = parseInt(process.env.TELEGRAM_TOPICS_DAEMON_IDLE_TIMEOUT ?? '600000', 10)
 let idleTimer: ReturnType<typeof setTimeout> | null = null
 
 function resetIdleTimer(): void {

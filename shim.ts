@@ -538,11 +538,20 @@ function spawnDaemon(): void {
   process.stderr.write(`telegram-topics shim: starting daemon\n`)
   // Redirect daemon stdout/stderr to a log file for debugging. Keep stdin closed.
   const logPath = join(STATE_DIR, 'daemon.log')
-  let logFd: number | 'ignore'
+  let logFd: number | 'ignore' = 'ignore'
   try {
-    // Open in append mode so logs accumulate across restarts.
-    const { openSync } = require('fs')
-    logFd = openSync(logPath, 'a')
+    const { openSync, statSync } = require('fs')
+    // Rotate log if it exceeds 1 MB to keep it readable.
+    try {
+      if (statSync(logPath).size > 1_000_000) {
+        const rotPath = logPath + '.rotated'
+        try { unlinkSync(rotPath) } catch {}
+        require('fs').renameSync(logPath, rotPath)
+      }
+    } catch { /* file doesn't exist yet */ }
+    const fd = openSync(logPath, 'a')
+    require('fs').writeSync(fd, `\n=== spawned at ${new Date().toISOString()} pid=${process.pid} ===\n`)
+    logFd = fd
   } catch {
     logFd = 'ignore'
   }
