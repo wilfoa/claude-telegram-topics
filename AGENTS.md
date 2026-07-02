@@ -106,6 +106,8 @@ Everything under `~/.claude/channels/telegram-topics/` (configurable via `TELEGR
 
 Crossing these boundaries caused a past bug (rename stopped working because the configure skill wrote into topics.json, tricking the daemon into thinking Telegram had already renamed). Respect the ownership column.
 
+**Stale-topic self-heal.** A `topics.json` entry can go stale when a user deletes the Forum Topic inside Telegram — the stored `topicId` then returns `400 TOPIC_ID_INVALID` (or "message thread not found") on every send, and the daemon otherwise targets a dead thread forever. `topic-errors.ts` (`isStaleTopicError`, pure + unit-tested) classifies those signals; the daemon's `withTopicHealing`/`recreateTopic` wrap the reply, permission-request, and `ensureTopic`-rename sends so a dead topic is recreated once and the send retried against the fresh id (repairing `topics.json` + the in-memory `shimsByTopic`/`topicToProject` routing + the attached shim's `topicId`). Keep the classifier narrow — a broad match (e.g. bare "not found") would recreate topics on unrelated 400s like "message to reply not found". Don't collapse these paths back into a bare send; that reintroduces the "replies fail forever after a topic is deleted" bug.
+
 ## Code conventions
 
 - **Bun-first.** Use `Bun.listen`, `Bun.connect`, `Bun.file` where they work. Fall back to Node's `child_process`, `fs` sync APIs where needed.

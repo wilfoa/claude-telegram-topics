@@ -48,6 +48,7 @@ import {
 
 import { gate, pruneExpired, PERMISSION_REPLY_RE } from './gate'
 import { deriveAutoSuffixLabel, pickAutoInstance } from './instance'
+import { isStaleTopicError } from './topic-errors'
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -286,6 +287,10 @@ async function ensureTopic(projectPath: string, topicLabel: string): Promise<Top
         entry.topicName = topicLabel
         saveTopics(topics, STATE_DIR)
       } catch (err) {
+        if (isStaleTopicError(errText(err))) {
+          // The stored topic was deleted in Telegram; recreate under the same key.
+          return await recreateTopic(projectPath, topicLabel, entry.topicId)
+        }
         process.stderr.write(`telegram-topics daemon: failed to rename topic: ${err}\n`)
       }
     }
@@ -305,6 +310,58 @@ async function ensureTopic(projectPath: string, topicLabel: string): Promise<Top
   topics[projectPath] = entry
   saveTopics(topics, STATE_DIR)
   return entry
+}
+
+// Text used to classify a Telegram failure. GrammyError.description carries the
+// raw Telegram message (e.g. "TOPIC_ID_INVALID"); fall back to Error.message.
+function errText(err: unknown): string {
+  if (err instanceof GrammyError) return err.description
+  return err instanceof Error ? err.message : String(err)
+}
+
+// Recreate a forum topic whose stored id was deleted server-side, repairing
+// topics.json and the in-memory routing so the fresh thread takes over the dead
+// one. Callers reach here only after isStaleTopicError() confirms the id is gone.
+async function recreateTopic(projectPath: string, label: string, oldTopicId: number): Promise<TopicEntry> {
+  const created = await bot.api.raw.createForumTopic({ chat_id: CHAT_ID, name: label })
+  const entry: TopicEntry = { topicId: created.message_thread_id, topicName: label }
+
+  const topics = loadTopics(STATE_DIR)
+  topics[projectPath] = entry
+  saveTopics(topics, STATE_DIR)
+
+  // Move any live shim + routing off the dead id onto the new one.
+  const shim = shimsByTopic.get(oldTopicId)
+  shimsByTopic.delete(oldTopicId)
+  topicToProject.delete(oldTopicId)
+  if (shim) {
+    shim.topicId = entry.topicId
+    shimsByTopic.set(entry.topicId, shim)
+  }
+  topicToProject.set(entry.topicId, projectPath)
+  return entry
+}
+
+// Run a send against the shim's topic. If Telegram reports the topic was
+// deleted server-side, recreate it once and retry — a dead topic fails on the
+// first send, so the retry never double-delivers.
+async function withTopicHealing<T>(shim: ShimSocket, send: (topicId: number) => Promise<T>): Promise<T> {
+  const topicId = shim.topicId
+  if (topicId == null) throw new Error('not registered')
+  try {
+    return await send(topicId)
+  } catch (err) {
+    if (!isStaleTopicError(errText(err)) || shim.projectPath == null) throw err
+    const topics = loadTopics(STATE_DIR)
+    const label = topics[shim.projectPath]?.topicName
+      ?? loadLabels(STATE_DIR)[shim.projectPath]
+      ?? shim.projectPath
+    const fresh = await recreateTopic(shim.projectPath, label, topicId)
+    process.stderr.write(
+      `telegram-topics daemon: topic ${topicId} for ${shim.projectPath} was gone; recreated as ${fresh.topicId}\n`,
+    )
+    return await send(fresh.topicId)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -541,10 +598,12 @@ async function handleShimMessage(shim: ShimSocket, msg: ShimMessage): Promise<vo
         .text('\u2705 Allow', `perm:allow:${msg.requestId}`)
         .text('\u274C Deny', `perm:deny:${msg.requestId}`)
       try {
-        await bot.api.sendMessage(CHAT_ID, text, {
-          message_thread_id: shim.topicId,
-          reply_markup: keyboard,
-        })
+        await withTopicHealing(shim, (topicId) =>
+          bot.api.sendMessage(CHAT_ID, text, {
+            message_thread_id: topicId,
+            reply_markup: keyboard,
+          }),
+        )
       } catch (err) {
         process.stderr.write(`telegram-topics daemon: failed to send permission request: ${err}\n`)
       }
@@ -575,7 +634,6 @@ async function executeToolCall(
   if (shim.topicId == null) {
     return { content: [{ type: 'text', text: 'not registered — call register first' }], isError: true }
   }
-  const topicId = shim.topicId
 
   switch (tool) {
     case 'reply': {
@@ -593,45 +651,51 @@ async function executeToolCall(
         }
       }
 
-      const chunks = chunkText(text)
-      const sentIds: number[] = []
+      // Wrapped so a topic deleted server-side is recreated and the whole send
+      // retried against the fresh id. A dead topic fails on the first send with
+      // nothing delivered, so chunks/sentIds are re-derived inside the retry.
+      return await withTopicHealing(shim, async (topicId) => {
+        const chunks = chunkText(text)
+        const sentIds: number[] = []
 
-      try {
-        for (let i = 0; i < chunks.length; i++) {
-          const shouldReplyTo = reply_to != null && i === 0
-          const sent = await bot.api.sendMessage(CHAT_ID, chunks[i], {
+        try {
+          for (let i = 0; i < chunks.length; i++) {
+            const shouldReplyTo = reply_to != null && i === 0
+            const sent = await bot.api.sendMessage(CHAT_ID, chunks[i], {
+              message_thread_id: topicId,
+              ...(shouldReplyTo ? { reply_parameters: { message_id: reply_to } } : {}),
+              ...(parseMode ? { parse_mode: parseMode } : {}),
+            })
+            sentIds.push(sent.message_id)
+          }
+        } catch (err) {
+          if (isStaleTopicError(errText(err))) throw err
+          const msg = err instanceof Error ? err.message : String(err)
+          throw new Error(`reply failed after ${sentIds.length} of ${chunks.length} chunk(s) sent: ${msg}`)
+        }
+
+        // Files as separate messages
+        for (const f of files) {
+          const ext = extname(f).toLowerCase()
+          const input = new InputFile(f)
+          const opts = {
             message_thread_id: topicId,
-            ...(shouldReplyTo ? { reply_parameters: { message_id: reply_to } } : {}),
-            ...(parseMode ? { parse_mode: parseMode } : {}),
-          })
-          sentIds.push(sent.message_id)
+            ...(reply_to != null ? { reply_parameters: { message_id: reply_to } } : {}),
+          }
+          if (PHOTO_EXTS.has(ext)) {
+            const sent = await bot.api.sendPhoto(CHAT_ID, input, opts)
+            sentIds.push(sent.message_id)
+          } else {
+            const sent = await bot.api.sendDocument(CHAT_ID, input, opts)
+            sentIds.push(sent.message_id)
+          }
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        throw new Error(`reply failed after ${sentIds.length} of ${chunks.length} chunk(s) sent: ${msg}`)
-      }
 
-      // Files as separate messages
-      for (const f of files) {
-        const ext = extname(f).toLowerCase()
-        const input = new InputFile(f)
-        const opts = {
-          message_thread_id: topicId,
-          ...(reply_to != null ? { reply_parameters: { message_id: reply_to } } : {}),
-        }
-        if (PHOTO_EXTS.has(ext)) {
-          const sent = await bot.api.sendPhoto(CHAT_ID, input, opts)
-          sentIds.push(sent.message_id)
-        } else {
-          const sent = await bot.api.sendDocument(CHAT_ID, input, opts)
-          sentIds.push(sent.message_id)
-        }
-      }
-
-      const result = sentIds.length === 1
-        ? `sent (id: ${sentIds[0]})`
-        : `sent ${sentIds.length} parts (ids: ${sentIds.join(', ')})`
-      return { content: [{ type: 'text', text: result }] }
+        const result = sentIds.length === 1
+          ? `sent (id: ${sentIds[0]})`
+          : `sent ${sentIds.length} parts (ids: ${sentIds.join(', ')})`
+        return { content: [{ type: 'text', text: result }] }
+      })
     }
 
     case 'react': {
