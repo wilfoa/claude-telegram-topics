@@ -546,6 +546,11 @@ async function handleShimMessage(shim: ShimSocket, msg: ShimMessage): Promise<vo
         sendToShim(shim, registered)
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
+        // Without this the failure only reaches the shim's stderr, so a shim
+        // that connects but never registers looks identical to a healthy one.
+        process.stderr.write(
+          `telegram-topics daemon: register failed for ${msg.projectPath}: ${errMsg}\n`,
+        )
         sendToShim(shim, { type: 'error', message: `register failed: ${errMsg}` })
       }
       break
