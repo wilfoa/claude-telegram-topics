@@ -92,6 +92,49 @@ describe('selectDaemonToKeep', () => {
   test('returns null when daemon list is empty', () => {
     expect(selectDaemonToKeep([], EXPECTED, undefined)).toBeNull()
   })
+
+  test('adopts a daemon from a newer plugin version instead of killing it', () => {
+    const daemons = [
+      { pid: 5, cmdline: 'bun run /cache/telegram-topics/0.0.11/daemon.ts' },
+    ]
+    expect(selectDaemonToKeep(daemons, EXPECTED, undefined)).toBe(5)
+  })
+
+  test('adopts the newest when several newer versions run', () => {
+    const daemons = [
+      { pid: 5, cmdline: 'bun run /cache/telegram-topics/0.0.11/daemon.ts' },
+      { pid: 6, cmdline: 'bun run /cache/telegram-topics/0.1.0/daemon.ts' },
+    ]
+    expect(selectDaemonToKeep(daemons, EXPECTED, undefined)).toBe(6)
+  })
+
+  test('a newer version outranks our own running daemon', () => {
+    const daemons = [
+      { pid: 5, cmdline: `bun run ${EXPECTED}` },
+      { pid: 6, cmdline: 'bun run /cache/telegram-topics/0.0.11/daemon.ts' },
+    ]
+    expect(selectDaemonToKeep(daemons, EXPECTED, 5)).toBe(6)
+  })
+
+  test('compares versions numerically, not lexically', () => {
+    const daemons = [
+      { pid: 5, cmdline: 'bun run /cache/telegram-topics/0.0.9/daemon.ts' },
+    ]
+    // 0.0.9 < 0.0.10 — a lexical compare would adopt the older daemon.
+    expect(selectDaemonToKeep(daemons, EXPECTED, undefined)).toBeNull()
+  })
+
+  test('a dev checkout is never adopted, and never adopts', () => {
+    const dev = 'bun run /Users/a/Development/telegram-topics/daemon.ts'
+    expect(selectDaemonToKeep([{ pid: 5, cmdline: dev }], EXPECTED, undefined)).toBeNull()
+    expect(
+      selectDaemonToKeep(
+        [{ pid: 5, cmdline: 'bun run /cache/telegram-topics/9.9.9/daemon.ts' }],
+        '/Users/a/Development/telegram-topics/daemon.ts',
+        undefined,
+      ),
+    ).toBeNull()
+  })
 })
 
 describe('withSpawnLock', () => {

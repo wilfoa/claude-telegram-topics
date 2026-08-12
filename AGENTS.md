@@ -70,6 +70,10 @@ Three layers enforce it:
 
 If you're tempted to replace any of these with probe-then-act, stop. Probes have race windows that concurrent spawns will hit. Atomic `wx` is the primitive; use it.
 
+### Mixed-version convergence
+
+`killStrayDaemons` exists so a daemon from an older plugin-cache version can't keep polling the same bot token (that's the 409 loop). The kill rule must stay **asymmetric**: `selectDaemonToKeep` adopts a daemon whose cache version is *newer* than the shim's own, and only kills strictly older ones. A symmetric "kill anything that isn't my path" livelocks two shims stuck on different versions — each kills the other's daemon every ~2s, exactly one session is registered at any instant, and every other topic answers "No active Claude Code session." This is the normal state right after a plugin upgrade, when one long-running session hasn't restarted yet. Don't restore path equality as the sole criterion.
+
 ### Auto-suffix contract
 
 The daemon's `register` handler routes bare-cwd registrations through `pickAutoInstance` (`instance.ts`). Invariant: given the set of live `projectPath`s held by connected shims, a bare registration gets the lowest unused integer slot (1 = bare cwd, N>=2 = `${cwd}#${N}`). Freed slots are reused; named instances (`#foo`) never participate in integer counting. Eviction only fires on *explicit* collisions (two shims both sending the same `#foo` or `#N` path) — "explicit wins over auto." If you change the register flow, preserve this contract; the auto-suffix component tests assert it directly.

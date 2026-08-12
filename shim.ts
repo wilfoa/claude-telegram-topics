@@ -445,16 +445,49 @@ export function parseDaemonsFromPs(psOutput: string, selfPid: number): DaemonPro
   return results
 }
 
+/** `.../telegram-topics/0.0.29/daemon.ts` -> [0,0,29]. null for dev checkouts. */
+function daemonVersion(cmdline: string): number[] | null {
+  const m = /\btelegram-topics\/(\d+(?:\.\d+)*)\//.exec(cmdline)
+  return m ? m[1]!.split('.').map(Number) : null
+}
+
+// Unversioned (dev checkout) never wins or loses this comparison — a dev shim
+// keeps managing its own daemon by path, as before.
+function isNewer(a: number[] | null, b: number[] | null): boolean {
+  if (!a || !b) return false
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] ?? 0
+    const y = b[i] ?? 0
+    if (x !== y) return x > y
+  }
+  return false
+}
+
 /**
  * Decide which daemon to keep when multiple are running.
- * Prefer the one matching expectedPath; break ties with trackedPid.
- * Returns null if none match expectedPath — caller should spawn fresh.
+ * A daemon from a newer plugin version wins outright; otherwise prefer the one
+ * matching expectedPath, breaking ties with trackedPid.
+ * Returns null if nothing qualifies — caller should spawn fresh.
  */
 export function selectDaemonToKeep(
   daemons: DaemonProcess[],
   expectedPath: string,
   trackedPid: number | undefined,
 ): number | null {
+  // Adopt a newer daemon instead of killing it. Kill-on-any-mismatch is
+  // symmetric: two shims left on different plugin-cache versions each see the
+  // other's daemon as stray and kill it forever, so no session stays
+  // registered and inbound messages are lost. Deferring to the newest version
+  // resolves the tie identically from both sides, so a session that hasn't
+  // restarted since a plugin upgrade converges instead of fighting.
+  const mine = daemonVersion(expectedPath)
+  const newer = daemons.filter(d => isNewer(daemonVersion(d.cmdline), mine))
+  if (newer.length > 0) {
+    return newer.reduce((a, b) =>
+      isNewer(daemonVersion(b.cmdline), daemonVersion(a.cmdline)) ? b : a,
+    ).pid
+  }
+
   const matching = daemons.filter(d => d.cmdline.includes(expectedPath))
   if (matching.length === 0) return null
   if (trackedPid != null && matching.some(d => d.pid === trackedPid)) {
