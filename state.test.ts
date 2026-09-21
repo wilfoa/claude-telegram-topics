@@ -1,10 +1,10 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test'
-import { mkdirSync, rmSync } from 'fs'
+import { mkdirSync, rmSync, appendFileSync } from 'fs'
 import { join } from 'path'
 import {
   loadAccess, saveAccess, defaultAccess,
   loadTopics, saveTopics,
-  loadToken, saveToken, clearToken,
+  loadToken, saveToken, clearToken, loadProxy,
   readPid, writePid, clearPid,
   type Access, type TopicMap,
 } from './state'
@@ -70,6 +70,14 @@ describe('token', () => {
     saveToken('123:AAH_test', TEST_DIR)
     clearToken(TEST_DIR)
     expect(loadToken(TEST_DIR)).toBeUndefined()
+  })
+
+  test('loadProxy reads CLAUDE_TELEGRAM_TOPICS_PROXY without touching the token', () => {
+    saveToken('123:AAH_test', TEST_DIR)
+    expect(loadProxy(TEST_DIR)).toBeUndefined()
+    appendFileSync(join(TEST_DIR, '.env'), 'CLAUDE_TELEGRAM_TOPICS_PROXY=http://127.0.0.1:8118\n')
+    expect(loadProxy(TEST_DIR)).toBe('http://127.0.0.1:8118')
+    expect(loadToken(TEST_DIR)).toBe('123:AAH_test')
   })
 })
 

@@ -39,6 +39,7 @@ import {
   loadTopics,
   saveTopics,
   loadToken,
+  loadProxy,
   writePid,
   clearPid,
   type Access,
@@ -214,7 +215,14 @@ function startIdleTimer(): void {
 // Bot setup
 // ---------------------------------------------------------------------------
 
-const bot = new Bot(TOKEN)
+// Bun's fetch accepts a `proxy` init option; grammy spreads baseFetchConfig
+// into every API fetch call, so this routes all bot traffic through the proxy.
+const PROXY = loadProxy(STATE_DIR) ?? process.env.CLAUDE_TELEGRAM_TOPICS_PROXY
+if (PROXY) process.stderr.write(`telegram-topics daemon: using proxy ${PROXY}\n`)
+
+const bot = new Bot(TOKEN, PROXY
+  ? { client: { baseFetchConfig: { proxy: PROXY } as RequestInit } }
+  : undefined)
 
 // ---------------------------------------------------------------------------
 // Text chunking (Telegram 4096 char limit)

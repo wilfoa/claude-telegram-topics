@@ -125,6 +125,19 @@ export function loadToken(stateDir = DEFAULT_STATE_DIR): string | undefined {
   return undefined
 }
 
+// Optional HTTP(S) proxy for all Telegram API traffic — escape hatch for
+// networks where api.telegram.org is unreachable directly.
+export function loadProxy(stateDir = DEFAULT_STATE_DIR): string | undefined {
+  const file = join(stateDir, '.env')
+  try {
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      const m = line.match(/^CLAUDE_TELEGRAM_TOPICS_PROXY=(.+)$/)
+      if (m) return m[1]
+    }
+  } catch {}
+  return undefined
+}
+
 export function saveToken(token: string, stateDir = DEFAULT_STATE_DIR): void {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 })
   const file = join(stateDir, '.env')

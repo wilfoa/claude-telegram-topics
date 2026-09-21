@@ -225,7 +225,7 @@ All under `~/.claude/channels/telegram-topics/`:
 
 | File | Written by | Contents |
 |------|-----------|----------|
-| `.env` | configure skill | `CLAUDE_TELEGRAM_TOPICS_BOT_TOKEN=<token>` |
+| `.env` | configure skill | `CLAUDE_TELEGRAM_TOPICS_BOT_TOKEN=<token>`, optional `CLAUDE_TELEGRAM_TOPICS_PROXY=<http(s)-proxy-url>` routing all Telegram API traffic through a proxy (for networks where api.telegram.org is unreachable directly; picked up on next daemon start) |
 | `access.json` | access skill + daemon | `chatId`, `dmPolicy`, `allowFrom[]`, `pending{}` |
 | `topics.json` | daemon only | `{ [projectPath]: { topicId, topicName } }` — actual Telegram state |
 | `labels.json` | configure skill + shim's `rename_topic` MCP tool | `{ [projectPath]: label }` — user's preferred topic names |

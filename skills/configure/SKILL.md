@@ -33,6 +33,11 @@ Read state files and show a complete picture:
    `CLAUDE_TELEGRAM_TOPICS_BOT_TOKEN`. Show set/not-set; if set, show first
    10 chars masked (`123456789:...`).
 
+   If a `CLAUDE_TELEGRAM_TOPICS_PROXY=` line is present, also show the proxy
+   URL — it means all daemon Telegram traffic is routed through that HTTP(S)
+   proxy (used on networks where api.telegram.org is unreachable directly;
+   changes take effect on the next daemon start).
+
 2. **Chat ID** — read `~/.claude/channels/telegram-topics/access.json` for
    `chatId`. Show set/not-set.
 
