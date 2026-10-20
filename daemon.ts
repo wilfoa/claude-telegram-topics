@@ -50,6 +50,7 @@ import {
 import { gate, pruneExpired, PERMISSION_REPLY_RE } from './gate'
 import { deriveAutoSuffixLabel, pickAutoInstance } from './instance'
 import { isStaleTopicError } from './topic-errors'
+import { uploadSafeFetch } from './upload-fetch'
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -220,9 +221,15 @@ function startIdleTimer(): void {
 const PROXY = loadProxy(STATE_DIR) ?? process.env.CLAUDE_TELEGRAM_TOPICS_PROXY
 if (PROXY) process.stderr.write(`telegram-topics daemon: using proxy ${PROXY}\n`)
 
-const bot = new Bot(TOKEN, PROXY
-  ? { client: { baseFetchConfig: { proxy: PROXY } as RequestInit } }
-  : undefined)
+const bot = new Bot(TOKEN, {
+  client: {
+    fetch: uploadSafeFetch,
+    ...(PROXY ? { baseFetchConfig: { proxy: PROXY } as RequestInit } : {}),
+  },
+})
+
+// Raw file downloads bypass grammy, so they need the proxy passed explicitly.
+const FETCH_OPTS: RequestInit | undefined = PROXY ? ({ proxy: PROXY } as RequestInit) : undefined
 
 // ---------------------------------------------------------------------------
 // Text chunking (Telegram 4096 char limit)
@@ -723,7 +730,7 @@ async function executeToolCall(
       const file = await bot.api.getFile(file_id)
       if (!file.file_path) throw new Error('Telegram returned no file_path — file may have expired')
       const url = `https://api.telegram.org/file/bot${TOKEN}/${file.file_path}`
-      const res = await fetch(url)
+      const res = await fetch(url, FETCH_OPTS)
       if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`)
       const buf = Buffer.from(await res.arrayBuffer())
       const rawExt = file.file_path.includes('.') ? file.file_path.split('.').pop()! : 'bin'
@@ -868,7 +875,7 @@ async function handleInbound(ctx: Context): Promise<void> {
       const file = await bot.api.getFile(best.file_id)
       if (file.file_path) {
         const url = `https://api.telegram.org/file/bot${TOKEN}/${file.file_path}`
-        const res = await fetch(url)
+        const res = await fetch(url, FETCH_OPTS)
         const buf = Buffer.from(await res.arrayBuffer())
         const ext = file.file_path.split('.').pop() ?? 'jpg'
         const path = join(INBOX_DIR, `${Date.now()}-${best.file_unique_id}.${ext}`)
