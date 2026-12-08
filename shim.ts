@@ -385,8 +385,9 @@ function handleDaemonMessage(msg: DaemonMessage): void {
       // Daemon is forwarding a verdict from Telegram back to Claude Code
       server.notification({
         method: 'notifications/claude/channel/permission',
+        // Claude Code matches on snake_case request_id; camelCase is silently dropped.
         params: {
-          requestId: msg.requestId,
+          request_id: msg.requestId,
           behavior: msg.behavior,
         },
       }).catch(err => {
